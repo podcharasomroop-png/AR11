@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+    <title>AR Injection Moulding Machine</title>
+    <!-- โหลด Three.js สำหรับสร้าง 3D -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- โหลด jsQR สำหรับสแกน QR Code -->
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #000;
+        }
+
+        /* วิดีโอพื้นหลังที่รับภาพจากกล้อง */
+        #video-background {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            object-fit: cover;
+            z-index: 1;
+        }
+
+        /* Canvas สำหรับซ่อนภาพเพื่อส่งไปให้ jsQR วิเคราะห์ */
+        #qr-canvas {
+            display: none;
+        }
+
+        /* Canvas ของ Three.js สำหรับแสดง 3D */
+        #ar-canvas-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 2;
+            pointer-events: none; /* ให้กดทะลุไปโดนปุ่มได้ */
+        }
+
+        /* ข้อความแจ้งเตือนสถานะ */
+        #ui-message {
+            position: absolute;
+            top: 40%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0, 0, 0, 0.7);
+            color: white;
+            padding: 20px;
+            border-radius: 12px;
+            text-align: center;
+            z-index: 4;
+            width: 80%;
+            max-width: 300px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            backdrop-filter: blur(4px);
+        }
+        
+        #ui-message h3 { margin: 0 0 10px 0; font-size: 1.2rem; }
+        #ui-message p { margin: 0; font-size: 0.9rem; color: #ccc; }
+
+        /* กรอบโฟกัส QR Code */
+        #qr-frame {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 250px;
+            height: 250px;
+            border: 3px solid rgba(255, 255, 255, 0.5);
+            border-radius: 20px;
+            z-index: 3;
+            box-shadow: 0 0 0 4000px rgba(0,0,0,0.3); /* ทำให้รอบๆ มืดลง */
+        }
+
+        /* กลุ่มปุ่มควบคุม (ซ่อนไว้ตอนแรก) */
+        #ui-controls {
+            position: absolute;
+            bottom: 40px;
+            left: 0;
+            width: 100%;
+            display: none; /* ซ่อนจนกว่าจะสแกนเจอ */
+            justify-content: center;
+            gap: 15px;
+            z-index: 5;
+        }
+
+        button {
+            padding: 15px 30px;
+            font-size: 18px;
+            font-weight: bold;
+            border: none;
+            border-radius: 12px;
+            cursor: pointer;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.4);
+            transition: transform 0.1s, filter 0.2s;
+        }
+        button:active { transform: scale(0.95); }
+        
+        #btn-on {
+            background: linear-gradient(135deg, #4CAF50, #2E7D32);
+            color: white;
+            border: 2px solid #81C784;
+        }
+        
+        #btn-off {
+            background: linear-gradient(135deg, #f44336, #c62828);
+            color: white;
+            border: 2px solid #e57373;
+        }
+
+    </style>
+</head>
+<body>
+
+    <!-- ภาพจากกล้อง -->
+    <video id="video-background" autoplay playsinline muted></video>
+    
+    <!-- Canvas ซ่อนสำหรับประมวลผลภาพ QR -->
+    <canvas id="qr-canvas"></canvas>
+
+    <!-- UI แจ้งเตือนสแกน -->
+    <div id="qr-frame"></div>
+    <div id="ui-message">
+        <h3>กรุณาสแกน QR Code</h3>
+        <p>AR-INJECTION MOULDING-MACHINE</p>
+    </div>
+
+    <!-- 3D Container -->
+    <div id="ar-canvas-container"></div>
+
+    <!-- ปุ่มควบคุม 3D -->
+    <div id="ui-controls">
+        <button id="btn-on">เปิดเครื่อง</button>
+        <button id="btn-off">ปิดเครื่อง</button>
+    </div>
+
+    <script>
+        // ----------------------------------------------------------------
+        // 1. การตั้งค่าและเข้าถึงกล้องมือถือ
+        // ----------------------------------------------------------------
+        const video = document.getElementById('video-background');
+        const qrCanvas = document.getElementById('qr-canvas');
+        const qrContext = qrCanvas.getContext('2d', { willReadFrequently: true });
+        
+        let isQrFound = false; // สถานะว่าเจอ QR Code หรือยัง
+
+        // ขอสิทธิ์และเปิดกล้องหลัง (environment)
+        navigator.mediaDevices.getUserMedia({ 
+            video: { facingMode: "environment" } 
+        }).then(function(stream) {
+            video.srcObject = stream;
+            video.setAttribute("playsinline", true); // สำคัญสำหรับ iOS
+            video.play();
+            requestAnimationFrame(scanQRCode);
+        }).catch(function(err) {
+            alert("ไม่สามารถเข้าถึงกล้องได้: " + err.message);
+            document.getElementById('ui-message').innerHTML = "<h3>ข้อผิดพลาด</h3><p>ไม่สามารถเปิดกล้องได้</p>";
+        });
+
+        // ----------------------------------------------------------------
+        // 2. ฟังก์ชันสแกน QR Code ตลอดเวลาจนกว่าจะเจอ
+        // ----------------------------------------------------------------
+        function scanQRCode() {
+            if (video.readyState === video.HAVE_ENOUGH_DATA && !isQrFound) {
+                // วาดภาพจากวิดีโอลง canvas 
+                qrCanvas.width = video.videoWidth;
+                qrCanvas.height = video.videoHeight;
+                qrContext.drawImage(video, 0, 0, qrCanvas.width, qrCanvas.height);
+                
+                // ดึงข้อมูลภาพ
+                const imageData = qrContext.getImageData(0, 0, qrCanvas.width, qrCanvas.height);
+                
+                // ใช้ jsQR อ่านข้อมูล
+                const code = jsQR(imageData.data, imageData.width, imageData.height, {
+                    inversionAttempts: "dontInvert",
+                });
+
+                // ตรวจสอบข้อความใน QR Code ตรงตามที่กำหนดหรือไม่
+                if (code && code.data === "AR-INJECTION MOULDING-MACHINE") {
+                    isQrFound = true;
+                    showARContent(); // ถ้าใช่ ให้แสดง 3D และปุ่ม
+                }
+            }
+            
+            // วนลูปไปเรื่อยๆ ถ้ายังไม่เจอ
+            if (!isQrFound) {
+                requestAnimationFrame(scanQRCode);
+            }
+        }
+
+        // ----------------------------------------------------------------
+        // 3. ฟังก์ชันเตรียมพร้อมหลังจากเจอ QR Code แล้ว
+        // ----------------------------------------------------------------
+        function showARContent() {
+            // ซ่อนข้อความสแกนและกรอบ
+            document.getElementById('ui-message').style.display = 'none';
+            document.getElementById('qr-frame').style.display = 'none';
+            // แสดงปุ่ม
+            document.getElementById('ui-controls').style.display = 'flex';
+            
+            // เริ่มการทำงาน Three.js
+            initThreeJS();
+        }
+
+        // ----------------------------------------------------------------
+        // 4. การจัดการ 3D ด้วย Three.js
+        // ----------------------------------------------------------------
+        let scene, camera, renderer;
+        let machineGroup, movingPlaten, statusLightMaterial;
+        
+        // ตัวแปรควบคุมสถานะเครื่อง
+        let isMachineOn = false;
+        let animationTime = 0;
+
+        function initThreeJS() {
+            const container = document.getElementById('ar-canvas-container');
+
+            // สร้าง Scene
+            scene = new THREE.Scene();
+
+            // สร้าง Camera
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.set(0, 1, 5); // วางกล้องให้ถอยออกมามองเห็น
+            camera.lookAt(0, 0, 0);
+
+            // สร้าง Renderer ให้พื้นหลังโปร่งใส (alpha: true)
+            renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            container.appendChild(renderer.domElement);
+
+            // แสงสว่าง
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+            const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            directionalLight.position.set(5, 10, 5);
+            scene.add(directionalLight);
+            
+            const pointLight = new THREE.PointLight(0xffffff, 0.5);
+            pointLight.position.set(-2, 3, 2);
+            scene.add(pointLight);
+
+            // สร้างเครื่องฉีดพลาสติก 3D
+            createInjectionMachine();
+
+            // จัดการเมื่อเปลี่ยนหน้าจอ (หมุนโทรศัพท์)
+            window.addEventListener('resize', onWindowResize, false);
+
+            // เริ่มลูปแอนิเมชัน 3D
+            animate3D();
+        }
+
+        function createInjectionMachine() {
+            machineGroup = new THREE.Group();
+
+            // --- นิยามสีพื้นผิวต่างๆ ---
+            const darkGreyMat = new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.7 });
+            const greyMat = new THREE.MeshStandardMaterial({ color: 0x777777, roughness: 0.5, metalness: 0.5 });
+            const blueMat = new THREE.MeshStandardMaterial({ color: 0x1976D2, roughness: 0.4, metalness: 0.2 });
+            const steelMat = new THREE.MeshStandardMaterial({ color: 0xaaaaaa, roughness: 0.2, metalness: 0.8 });
+            
+            // สถานะไฟ (เริ่มที่สีแดง)
+            statusLightMaterial = new THREE.MeshBasicMaterial({ color: 0xff0000 });
+
+            // 1. ฐานเครื่อง (Base)
+            const baseMesh = new THREE.Mesh(new THREE.BoxGeometry(4.5, 0.6, 1.5), darkGreyMat);
+            baseMesh.position.set(0, -0.3, 0);
+            machineGroup.add(baseMesh);
+
+            // 2. Fixed Platen (แท่นจับแม่พิมพ์คงที่) ฝั่งซ้าย
+            const fixedPlaten = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.6, 1.4), blueMat);
+            fixedPlaten.position.set(-1.5, 0.8, 0);
+            machineGroup.add(fixedPlaten);
+
+            // 3. Back Platen (แท่นท้ายเครื่อง) ฝั่งขวาของชุดหนีบ
+            const backPlaten = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.6, 1.4), blueMat);
+            backPlaten.position.set(0.6, 0.8, 0);
+            machineGroup.add(backPlaten);
+
+            // 4. Tie Bars (แกนเหล็ก 4 แกน)
+            const tieBarGeo = new THREE.CylinderGeometry(0.06, 0.06, 2.1, 16);
+            tieBarGeo.rotateZ(Math.PI / 2); // นอนแกน
+            for(let i=0; i<4; i++) {
+                const tieBar = new THREE.Mesh(tieBarGeo, steelMat);
+                let yOffset = i < 2 ? 0.5 : -0.5;
+                let zOffset = i % 2 === 0 ? 0.5 : -0.5;
+                tieBar.position.set(-0.45, 0.8 + yOffset, zOffset);
+                machineGroup.add(tieBar);
+            }
+
+            // 5. Moving Platen (แท่นจับแม่พิมพ์เคลื่อนที่ - ตัวที่ขยับได้)
+            movingPlaten = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.5, 1.3), greyMat);
+            // ตำแหน่งเริ่มต้นเมื่อปิดเครื่อง (เปิดแม่พิมพ์สุด)
+            movingPlaten.position.set(0.0, 0.8, 0);
+            machineGroup.add(movingPlaten);
+
+            // 6. Injection Unit / Barrel (ชุดฉีดพลาสติก / กระบอกฉีด)
+            const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 1.8, 32), steelMat);
+            barrel.rotateZ(Math.PI / 2);
+            barrel.position.set(1.8, 0.8, 0);
+            machineGroup.add(barrel);
+            
+            const barrelBase = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.0, 1.0), blueMat);
+            barrelBase.position.set(2.4, 0.5, 0);
+            machineGroup.add(barrelBase);
+
+            // 7. Hopper (กรวยใส่พลาสติก)
+            const hopper = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.8, 32), greyMat);
+            hopper.position.set(1.4, 1.4, 0);
+            machineGroup.add(hopper);
+
+            // 8. แม่พิมพ์ (Mold Halves)
+            // แม่พิมพ์ฝั่ง Fixed
+            const moldFixed = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.8, 0.8), steelMat);
+            moldFixed.position.set(0.35, 0, 0); // ติดกับ fixedPlaten
+            fixedPlaten.add(moldFixed);
+
+            // แม่พิมพ์ฝั่ง Moving
+            const moldMoving = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.8, 0.8), steelMat);
+            moldMoving.position.set(-0.3, 0, 0); // ติดกับ movingPlaten
+            movingPlaten.add(moldMoving);
+
+            // 9. เสาสัญญาณไฟสถานะ
+            const lightPole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.5), darkGreyMat);
+            lightPole.position.set(-1.5, 1.85, 0);
+            machineGroup.add(lightPole);
+
+            const statusLight = new THREE.Mesh(new THREE.SphereGeometry(0.15, 32, 32), statusLightMaterial);
+            statusLight.position.set(-1.5, 2.15, 0);
+            machineGroup.add(statusLight);
+
+            // จัดตำแหน่งและหมุนตัวเครื่องให้พอดีกับมุมมองกล้อง
+            machineGroup.position.set(0, -0.5, -1);
+            machineGroup.rotation.y = Math.PI / 7; // หันเอียงให้ดูมีมิติ
+            machineGroup.scale.set(0.6, 0.6, 0.6); // ย่อขนาดให้เข้ากับมือถือ
+
+            scene.add(machineGroup);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate3D() {
+            requestAnimationFrame(animate3D);
+
+            // ถ้าเครื่องเปิดอยู่ ให้อนิเมตชุด Clamping เคลื่อนที่
+            if (isMachineOn) {
+                animationTime += 0.04;
+                
+                // ใช้ฟังก์ชัน Sine สร้างการเคลื่อนที่กลับไปกลับมา
+                // ค่า sine วิ่งจาก -1 ถึง 1
+                const sineValue = Math.sin(animationTime);
+                
+                // ตำแหน่งเปิดสุด (0.0) และตำแหน่งปิดสนิท (-0.75)
+                // แปลงค่า sine (-1 ถึง 1) เป็นช่วง (0.0 ถึง -0.75)
+                const mappedPosition = -0.375 + (sineValue * 0.375); 
+                
+                movingPlaten.position.x = mappedPosition;
+            }
+
+            // ทำการเรนเดอร์ภาพ 3D
+            renderer.render(scene, camera);
+        }
+
+        // ----------------------------------------------------------------
+        // 5. จัดการเหตุการณ์ปุ่มกด
+        // ----------------------------------------------------------------
+        document.getElementById('btn-on').addEventListener('click', () => {
+            isMachineOn = true;
+            // เปลี่ยนไฟเป็นสีเขียว
+            statusLightMaterial.color.setHex(0x00ff00);
+            // รีเซ็ตเวลาแอนิเมชันให้เริ่มปิดแม่พิมพ์
+            animationTime = -Math.PI / 2; // เริ่มที่จุดต่ำสุดของ sine wave
+        });
+
+        document.getElementById('btn-off').addEventListener('click', () => {
+            isMachineOn = false;
+            // เปลี่ยนไฟเป็นสีแดง
+            statusLightMaterial.color.setHex(0xff0000);
+            // คืนค่าตำแหน่งแม่พิมพ์ให้อยู่ในสถานะหยุด/เปิดสุด
+            movingPlaten.position.x = 0.0;
+        });
+
+    </script>
+</body>
+</html>
